@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Garage Floor Visualizer</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+  <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+  <style>body{background:#f6f7f8}canvas{image-rendering:auto}</style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useRef, useState, useEffect } = React;
+
+    function App(){
+      const [baseImg, setBaseImg] = React.useState(null);
+      const [flakeImg, setFlakeImg] = React.useState(null);
+      const [mode, setMode] = React.useState("solid");
+      const [color, setColor] = React.useState("#bfbfbf");
+      const [opacity, setOpacity] = React.useState(0.85);
+      const [lighten, setLighten] = React.useState(0);
+      const [gloss, setGloss] = React.useState(0.15);
+      const [flakeScale, setFlakeScale] = React.useState(0.5);
+      const [showBefore, setShowBefore] = React.useState(false);
+      const [maskClosed, setMaskClosed] = React.useState(false);
+      const [message, setMessage] = React.useState("");
+      const [busy, setBusy] = React.useState(false);
+
+      const canvasRef = React.useRef(null);
+      const overlayRef = React.useRef(null);
+      const [points, setPoints] = React.useState([]);
+
+      const fileToImg = (file) => new Promise((resolve,reject)=>{
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+
+      const onUploadBase = async (e)=>{
+        const f = e.target.files?.[0];
+        if(!f) return;
+        const img = await fileToImg(f);
+        setBaseImg(img);
+        setPoints([]);
+        setMaskClosed(false);
+      };
+      const onUploadFlake = async (e)=>{
+        const f = e.target.files?.[0];
+        if(!f) return;
+        const img = await fileToImg(f);
+        setFlakeImg(img);
+      };
+
+      // draw
+      React.useEffect(()=>{
+        const canvas = canvasRef.current;
+        if(!canvas || !baseImg) return;
+        const ctx = canvas.getContext("2d");
+        const maxW = 1400;
+        const scale = Math.min(1, maxW / baseImg.width);
+        canvas.width = Math.round(baseImg.width * scale);
+        canvas.height = Math.round(baseImg.height * scale);
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
+
+        if(showBefore || points.length < 3 || !maskClosed) return;
+
+        ctx.save();
+        ctx.beginPath();
+        points.forEach((p,i)=>{
+          const x = p.x * scale;
+          const y = p.y * scale;
+          if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        });
+        ctx.closePath();
+        ctx.clip();
+
+        if(mode === "solid"){
+          ctx.globalCompositeOperation = "multiply";
+          ctx.fillStyle = "#bbbbbb";
+          ctx.fillRect(0,0,canvas.width,canvas.height);
+
+          ctx.globalAlpha = opacity;
+          ctx.globalCompositeOperation = "multiply";
+          ctx.fillStyle = color;
+          ctx.fillRect(0,0,canvas.width,canvas.height);
+
+          if (lighten !== 0) {
+            ctx.globalCompositeOperation = lighten > 0 ? "screen" : "multiply";
+            ctx.globalAlpha = Math.min(Math.abs(lighten)/50, 1);
+            ctx.fillStyle = lighten > 0 ? "#ffffff" : "#000000";
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+          }
+        } else if (mode === "flake" && flakeImg){
+          const tileW = flakeImg.width * flakeScale;
+          const tileH = flakeImg.height * flakeScale;
+          const tmp = document.createElement("canvas"); tmp.width = tileW; tmp.height = tileH;
+          const tctx = tmp.getContext("2d"); tctx.drawImage(flakeImg, 0, 0, tileW, tileH);
+          const pattern = ctx.createPattern(tmp, "repeat");
+          if (pattern){ ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = pattern; ctx.fillRect(0,0,canvas.width,canvas.height); }
+          ctx.globalCompositeOperation = "multiply"; ctx.globalAlpha = 0.2; ctx.fillStyle = "#888"; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+          if (lighten !== 0) {
+            ctx.globalCompositeOperation = lighten > 0 ? "screen" : "multiply";
+            ctx.globalAlpha = Math.min(Math.abs(lighten)/50, 1);
+            ctx.fillStyle = lighten > 0 ? "#ffffff" : "#000000";
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+          }
+        }
+
+        if (gloss > 0){
+          const grad = ctx.createLinearGradient(0, canvas.height*0.55, 0, canvas.height);
+          grad.addColorStop(0, "rgba(255,255,255,0)");
+          grad.addColorStop(1, `rgba(255,255,255,${gloss})`);
+          ctx.globalCompositeOperation = "screen";
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = grad;
+          ctx.fillRect(0,0,canvas.width,canvas.height);
+        }
+
+        ctx.restore();
+      }, [baseImg, mode, color, opacity, lighten, gloss, flakeImg, flakeScale, points, maskClosed, showBefore]);
+
+      // overlay
+      React.useEffect(()=>{
+        const overlay = overlayRef.current;
+        const canvas = canvasRef.current;
+        if(!overlay || !canvas) return;
+        overlay.width = canvas.width;
+        overlay.height = canvas.height;
+        const ctx = overlay.getContext("2d");
+        ctx.clearRect(0,0,overlay.width,overlay.height);
+        if(points.length){
+          ctx.beginPath();
+          points.forEach((p,i)=>{
+            const x = p.x * (canvas.width / (baseImg?.width || canvas.width));
+            const y = p.y * (canvas.height / (baseImg?.height || canvas.height));
+            if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+          });
+          if(maskClosed) ctx.closePath();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#00eaff";
+          ctx.fillStyle = "rgba(0,234,255,0.15)";
+          ctx.stroke(); ctx.fill();
+
+          points.forEach((p)=>{
+            const x = p.x * (canvas.width / (baseImg?.width || canvas.width));
+            const y = p.y * (canvas.height / (baseImg?.height || canvas.height));
+            ctx.beginPath(); ctx.arc(x,y,4,0,Math.PI*2); ctx.fillStyle = "#00eaff"; ctx.fill();
+          });
+        }
+      }, [points, maskClosed, baseImg]);
+
+      const handleOverlayClick = (e)=>{
+        if(!baseImg || maskClosed) return;
+        const rect = e.target.getBoundingClientRect();
+        const x = ((e.clientX - rect.left) / rect.width) * (baseImg.width);
+        const y = ((e.clientY - rect.top) / rect.height) * (baseImg.height);
+        setPoints(prev => [...prev, {x,y}]);
+      };
+      const closeMask = ()=>{ if(points.length >= 3) setMaskClosed(true); };
+      const resetMask = ()=>{ setPoints([]); setMaskClosed(false); };
+
+      // Auto-declutter helpers
+      const toDataURLOriginal = () => {
+        if (!baseImg) return null;
+        const c = document.createElement("canvas");
+        c.width = baseImg.width; c.height = baseImg.height;
+        const cx = c.getContext("2d");
+        cx.drawImage(baseImg, 0, 0);
+        return c.toDataURL("image/png");
+      };
+      const buildMask = () => {
+        if(!baseImg || points.length < 3) return null;
+        const c = document.createElement("canvas");
+        c.width = baseImg.width; c.height = baseImg.height;
+        const cx = c.getContext("2d");
+        cx.fillStyle = "#000"; cx.fillRect(0,0,c.width,c.height); // keep
+        cx.beginPath();
+        points.forEach((p,i)=>{ if(i===0) cx.moveTo(p.x,p.y); else cx.lineTo(p.x,p.y); });
+        cx.closePath();
+        cx.fillStyle = "#fff"; cx.fill(); // edit
+        return c.toDataURL("image/png");
+      };
+
+      const autoDeclutter = async () => {
+        if(!baseImg || points.length < 3){
+          setMessage("Upload a photo and outline the floor first.");
+          return;
+        }
+        setBusy(true);
+        setMessage("Cleaning up…");
+        try {
+          const image = toDataURLOriginal();
+          const mask = buildMask();
+          const prompt = "Remove clutter/objects within the masked floor area; fill with clean, continuous epoxy/concrete that matches the surrounding tone; keep walls, doors, baseboards unchanged; preserve realistic lighting, shadows, and reflections.";
+
+          const res = await fetch("/api/inpaint", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ image, mask, prompt })
+          });
+          if(!res.ok){
+            const t = await res.text();
+            throw new Error(t || "API error");
+          }
+          const data = await res.json();
+          if(!data?.image) throw new Error("No image returned");
+
+          const img = new Image();
+          img.onload = () => {
+            setBaseImg(img);
+            setPoints([]);
+            setMaskClosed(false);
+            setMessage("");
+          };
+          img.src = data.image; // data URL returned by server
+        } catch (err){
+          setMessage("Inpainting failed: " + (err?.message || err));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const download = ()=>{
+        const link = document.createElement("a");
+        link.download = "garage-floor-visual.png";
+        link.href = canvasRef.current.toDataURL("image/png");
+        link.click();
+      };
+
+      const preset = (name)=>{
+        if(name==="steel-gray") setColor("#84898c");
+        if(name==="beige") setColor("#d4b78d");
+        if(name==="tan") setColor("#d9a860");
+        setMode("solid");
+      };
+
+      return (
+        <div className="min-h-screen text-gray-900">
+          <header className="sticky top-0 z-10 backdrop-blur bg-white bg-opacity-80 border-b border-gray-200">
+            <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+              <h1 className="text-xl sm:text-2xl font-semibold">Garage Floor Visualizer</h1>
+              <div className="flex gap-2 text-sm">
+                <button className="px-3 py-1.5 rounded-2xl bg-gray-900 text-white" onClick={download}>Download</button>
+                <button className="px-3 py-1.5 rounded-2xl border" onClick={()=>setShowBefore(v=>!v)}>{showBefore ? "Show After" : "Show Before"}</button>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-6xl mx-auto px-4 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <section className="lg:col-span-8">
+              <div className="rounded-2xl overflow-hidden shadow bg-white relative">
+                <div className="w-full">
+                  <canvas ref={canvasRef} className="w-full block"></canvas>
+                  <canvas
+                    ref={overlayRef}
+                    className="absolute inset-0 w-full h-full cursor-crosshair"
+                    onClick={handleOverlayClick}
+                    onDoubleClick={closeMask}
+                  ></canvas>
+                </div>
+                <div className="p-3 border-t flex flex-wrap items-center gap-2">
+                  <button className="px-3 py-1.5 rounded-xl border" onClick={resetMask}>Reset Mask</button>
+                  <button className="px-3 py-1.5 rounded-xl border" onClick={closeMask}>Close Mask</button>
+                  <span className="text-xs text-gray-500">Click to add points; double‑click to close the polygon.</span>
+                </div>
+              </div>
+            </section>
+
+            <aside className="lg:col-span-4 space-y-4">
+              <div className="rounded-2xl p-4 shadow bg-white">
+                <h2 className="font-semibold mb-3">1) Upload</h2>
+                <div className="space-y-2">
+                  <label className="block text-sm">Garage Photo</label>
+                  <input type="file" accept="image/*" onChange={onUploadBase} />
+                  <div className="flex items-center gap-2 mt-2">
+                    <button className="px-3 py-1.5 rounded-xl border disabled:opacity-60" disabled={busy} onClick={autoDeclutter}>{busy ? "Cleaning…" : "Auto‑declutter (API)"}</button>
+                    {message && <span className="text-xs text-gray-500">{message}</span>}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl p-4 shadow bg-white">
+                <h2 className="font-semibold mb-3">2) Finish</h2>
+                <div className="flex gap-2 mb-3">
+                  <button className={"px-3 py-1.5 rounded-xl border " + (mode==='solid'?'bg-gray-900 text-white':'')} onClick={()=>setMode('solid')}>Solid</button>
+                  <button className={"px-3 py-1.5 rounded-xl border " + (mode==='flake'?'bg-gray-900 text-white':'')} onClick={()=>setMode('flake')}>Flake</button>
+                </div>
+
+                {mode==='solid' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-3">
+                      <label className="text-sm w-24">Color</label>
+                      <input type="color" value={color} onChange={e=>setColor(e.target.value)} />
+                      <div className="flex gap-2">
+                        <button className="px-2 py-1 border rounded" onClick={()=>preset('steel-gray')}>Steel Gray</button>
+                        <button className="px-2 py-1 border rounded" onClick={()=>preset('beige')}>Beige</button>
+                        <button className="px-2 py-1 border rounded" onClick={()=>preset('tan')}>Tan</button>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="text-sm w-24">Opacity</label>
+                      <input type="range" min="0.1" max="1" step="0.01" value={opacity} onChange={e=>setOpacity(parseFloat(e.target.value))} className="w-full"/>
+                      <span className="text-xs w-10 text-right">{Math.round(opacity*100)}%</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="text-sm w-24">Lighten/Darken</label>
+                      <input type="range" min="-50" max="50" step="1" value={lighten} onChange={e=>setLighten(parseInt(e.target.value))} className="w-full"/>
+                      <span className="text-xs w-12 text-right">{lighten>0?`+${lighten}%`:`${lighten}%`}</span>
+                    </div>
+                  </div>
+                )}
+
+                {mode==='flake' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-3">
+                      <label className="text-sm w-24">Flake Swatch</label>
+                      <input type="file" accept="image/*" onChange={onUploadFlake} />
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="text-sm w-24">Scale</label>
+                      <input type="range" min="0.15" max="2" step="0.05" value={flakeScale} onChange={e=>setFlakeScale(parseFloat(e.target.value))} className="w-full"/>
+                      <span className="text-xs w-12 text-right">{flakeScale.toFixed(2)}x</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="text-sm w-24">Lighten/Darken</label>
+                      <input type="range" min="-50" max="50" step="1" value={lighten} onChange={e=>setLighten(parseInt(e.target.value))} className="w-full"/>
+                      <span className="text-xs w-12 text-right">{lighten>0?`+${lighten}%`:`${lighten}%`}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-4">
+                  <div className="flex items-center gap-3">
+                    <label className="text-sm w-24">Gloss</label>
+                    <input type="range" min="0" max="0.5" step="0.01" value={gloss} onChange={e=>setGloss(parseFloat(e.target.value))} className="w-full"/>
+                    <span className="text-xs w-10 text-right">{Math.round(gloss*100)}%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl p-4 shadow bg-white">
+                <h2 className="font-semibold mb-2">3) Quick How‑To</h2>
+                <ol className="list-decimal ml-5 text-sm space-y-1">
+                  <li>Upload your garage photo.</li>
+                  <li>Click around the floor to outline it. Double‑click to close the shape, or press <b>Close Mask</b>.</li>
+                  <li>Press <b>Auto‑declutter</b> to clean the floor area.</li>
+                  <li>Select <b>Solid</b> or <b>Flake</b> and adjust controls.</li>
+                  <li>Toggle <b>Show Before</b>; press <b>Download</b> to save.</li>
+                </ol>
+              </div>
+            </aside>
+          </main>
+
+          <footer className="max-w-6xl mx-auto px-4 pb-10 text-xs text-gray-500">
+            Tip: For fastest/cheapest runs, use moderately sized photos (~1280–1600px wide).
+          </footer>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+  </script>
+</body>
+</html>
